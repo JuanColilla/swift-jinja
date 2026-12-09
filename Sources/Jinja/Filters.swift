@@ -1062,6 +1062,13 @@ public enum Filters {
     ///             Foundation's default indentation (optional).
     ///   - ensure_ascii: If true (default), escape non-ASCII characters as `\uXXXX`.
     ///                   If false, output Unicode characters directly.
+    ///   - separators: A tuple or list of the item and key separators,
+    ///                 such as `(',', ':')` (optional).
+    ///   - sort_keys: Whether to write object keys in sorted order (optional).
+    ///                When false, keys keep their insertion order.
+    ///
+    /// Without `separators` and `sort_keys` the output is unchanged:
+    /// sorted keys and compact separators.
     @Sendable public static func tojson(
         _ args: [Value],
         kwargs: [String: Value] = [:],
@@ -1072,9 +1079,38 @@ public enum Filters {
         let arguments = try resolveCallArguments(
             args: Array(args.dropFirst()),
             kwargs: kwargs,
-            parameters: ["indent", "ensure_ascii"],
-            defaults: ["indent": .null, "ensure_ascii": .boolean(true)]
+            parameters: ["indent", "ensure_ascii", "separators", "sort_keys"],
+            defaults: [
+                "indent": .null, "ensure_ascii": .boolean(true), "separators": .null, "sort_keys": .null,
+            ]
         )
+
+        let ensureASCII = arguments["ensure_ascii"]?.isTruthy ?? true
+
+        let separatorsArgument = arguments["separators"] ?? .null
+        let sortKeysArgument = arguments["sort_keys"] ?? .null
+        if separatorsArgument != .null || sortKeysArgument != .null {
+            var separators = (item: ",", key: ":")
+            if separatorsArgument != .null {
+                guard case .array(let items) = separatorsArgument, items.count == 2,
+                    case .string(let item) = items[0], case .string(let key) = items[1]
+                else {
+                    throw JinjaError.runtime("tojson separators must be a pair of strings or none")
+                }
+                separators = (item: item, key: key)
+            }
+            var indent: Int?
+            if case .int(let count) = arguments["indent"], count > 0 {
+                indent = count
+            }
+            let writer = JSONSeparatorWriter(
+                separators: separators,
+                sortKeys: sortKeysArgument == .null ? true : sortKeysArgument.isTruthy,
+                indent: indent
+            )
+            guard let jsonString = try? writer.serialize(value) else { return .string("null") }
+            return .string(ensureASCII ? escapeNonASCII(jsonString) : jsonString)
+        }
 
         let encoder = JSONEncoder()
         encoder.outputFormatting.insert(.sortedKeys)
@@ -1083,13 +1119,6 @@ public enum Filters {
             count > 0
         {
             encoder.outputFormatting.insert(.prettyPrinted)
-        }
-
-        let ensureASCII: Bool
-        if let ensureASCIIValue = arguments["ensure_ascii"] {
-            ensureASCII = ensureASCIIValue.isTruthy
-        } else {
-            ensureASCII = true
         }
 
         if let jsonData = (try? encoder.encode(value)),
@@ -2073,6 +2102,99 @@ private func htmlEscape(_ string: String) -> String {
         .replacingOccurrences(of: ">", with: "&gt;")
         .replacingOccurrences(of: "\"", with: "&#34;")
         .replacingOccurrences(of: "'", with: "&#39;")
+}
+
+/// Writes JSON with explicit separators and key order for `tojson(separators=, sort_keys=)`.
+///
+/// Scalars go through the same `JSONEncoder` as the default `tojson` path,
+/// so strings and numbers are written identically in both paths.
+private struct JSONSeparatorWriter {
+    let separators: (item: String, key: String)
+    let sortKeys: Bool
+    let indent: Int?
+
+    func serialize(_ value: Value) throws -> String {
+        var output = ""
+        try write(value, level: 0, into: &output)
+        return output
+    }
+
+    private func write(_ value: Value, level: Int, into output: inout String) throws {
+        switch value {
+        case let .array(items):
+            try writeContainer(
+                open: "[",
+                close: "]",
+                count: items.count,
+                level: level,
+                into: &output
+            ) { index, output in
+                try write(items[index], level: level + 1, into: &output)
+            }
+        case let .object(dictionary):
+            var seenKeys: Set<String> = []
+            var entries: [(key: String, value: Value)] = []
+            for (key, entryValue) in dictionary {
+                let stringKey = key.stringValue
+                guard seenKeys.insert(stringKey).inserted else {
+                    throw JinjaError.runtime(
+                        "Cannot encode object with colliding keys that both serialize to \"\(stringKey)\""
+                    )
+                }
+                entries.append((stringKey, entryValue))
+            }
+            if sortKeys {
+                entries.sort { $0.key < $1.key }
+            }
+            try writeContainer(
+                open: "{",
+                close: "}",
+                count: entries.count,
+                level: level,
+                into: &output
+            ) { index, output in
+                output += try scalar(.string(entries[index].key))
+                output += separators.key
+                try write(entries[index].value, level: level + 1, into: &output)
+            }
+        default:
+            output += try scalar(value)
+        }
+    }
+
+    private func writeContainer(
+        open: String,
+        close: String,
+        count: Int,
+        level: Int,
+        into output: inout String,
+        element: (Int, inout String) throws -> Void
+    ) throws {
+        output += open
+        guard count > 0 else {
+            output += close
+            return
+        }
+        let newline = indent.map { "\n" + String(repeating: " ", count: $0 * (level + 1)) }
+        for index in 0 ..< count {
+            if index > 0 {
+                output += separators.item
+            }
+            if let newline {
+                output += newline
+            }
+            try element(index, &output)
+        }
+        if let indent {
+            output += "\n" + String(repeating: " ", count: indent * level)
+        }
+        output += close
+    }
+
+    private func scalar(_ value: Value) throws -> String {
+        let data = try JSONEncoder().encode(value)
+        return String(decoding: data, as: UTF8.self)
+    }
 }
 
 /// Escapes non-ASCII characters in a string as `\uXXXX` sequences.

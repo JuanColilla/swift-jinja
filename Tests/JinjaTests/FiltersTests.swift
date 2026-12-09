@@ -624,6 +624,88 @@ struct FiltersTests {
         )
     }
 
+    // Backport of upstream #85 onto 2.4.x. Defaults stay sorted and compact.
+
+    @Test("tojson filter accepts separators as a tuple or list")
+    func tojsonFilterSeparators() throws {
+        let context: Context = ["x": ["b": 1, "a": [1, ["d": nil, "c": "é"]]]]
+        let sortedCompact = #"{"a":[1,{"c":"\u00e9","d":null}],"b":1}"#
+        for source in [
+            "{{ x | tojson(separators=(',', ':')) }}",
+            "{{ x | tojson(separators=[',', ':']) }}",
+            "{{ x | tojson(separators=none) }}",
+        ] {
+            #expect(try Template(source).render(context) == sortedCompact)
+        }
+        #expect(
+            try Template("{{ x | tojson(separators=(', ', ': ')) }}").render(context)
+                == #"{"a": [1, {"c": "\u00e9", "d": null}], "b": 1}"#
+        )
+        #expect(
+            try Template("{{ x | tojson(separators=(';', '='), ensure_ascii=false) }}").render(context)
+                == #"{"a"=[1;{"c"="é";"d"=null}];"b"=1}"#
+        )
+    }
+
+    @Test("tojson filter sort_keys false keeps insertion order")
+    func tojsonFilterSortKeysFalse() throws {
+        let context: Context = ["x": ["b": 1, "a": [1, ["d": nil, "c": 2.5]]]]
+        #expect(
+            try Template("{{ x | tojson(sort_keys=false, separators=(',', ':')) }}").render(context)
+                == #"{"b":1,"a":[1,{"d":null,"c":2.5}]}"#
+        )
+        #expect(
+            try Template("{{ x | tojson(sort_keys=true, separators=(',', ':')) }}").render(context)
+                == #"{"a":[1,{"c":2.5,"d":null}],"b":1}"#
+        )
+        #expect(
+            try Template("{{ x | tojson(sort_keys=true) }}").render(context)
+                == (try Template("{{ x | tojson }}").render(context))
+        )
+    }
+
+    @Test("tojson filter separators apply with indentation")
+    func tojsonFilterSeparatorsWithIndent() throws {
+        let context: Context = ["x": ["b": 1, "a": [1], "e": [:]]]
+        #expect(
+            try Template("{{ x | tojson(indent=2, separators=(',', ':'), sort_keys=false) }}").render(context)
+                == "{\n  \"b\":1,\n  \"a\":[\n    1\n  ],\n  \"e\":{}\n}"
+        )
+    }
+
+    @Test("tojson filter rejects separators that are not a pair of strings")
+    func tojsonFilterRejectsInvalidSeparators() throws {
+        for source in [
+            "{{ 1 | tojson(separators=(',',)) }}",
+            "{{ 1 | tojson(separators=(',', ':', ';')) }}",
+            "{{ 1 | tojson(separators=(1, 2)) }}",
+            "{{ 1 | tojson(separators=1) }}",
+        ] {
+            #expect(throws: JinjaError.self, "\(source)") {
+                try Template(source).render([:])
+            }
+        }
+    }
+
+    @Test("tojson filter keyword arguments render the Inkling 2 tool declaration")
+    func tojsonFilterInklingToolDeclaration() throws {
+        let source =
+            #"{{ specs | tojson(sort_keys=true, separators=(",", ":")) }}|{{ args | tojson(separators=(",", ":")) }}"#
+        let context: Context = [
+            "specs": [
+                [
+                    "name": "get_weather", "type": "function", "parameters": ["type": "object", "properties": [:]],
+                    "description": "d",
+                ]
+            ],
+            "args": ["unit": "c", "city": "Madrid"],
+        ]
+        #expect(
+            try Template(source).render(context)
+                == #"[{"description":"d","name":"get_weather","parameters":{"properties":{},"type":"object"},"type":"function"}]|{"city":"Madrid","unit":"c"}"#
+        )
+    }
+
     @Test("tojson filter escapes non-ASCII by default")
     func tojsonFilterEscapesNonASCIIByDefault() throws {
         // Chinese characters "你好" should be escaped as \uXXXX by default
