@@ -2494,6 +2494,24 @@ struct TemplateTests {
         #expect(renderedWith == renderedWithout)
     }
 
+    @Test("Leading whitespace before a stripping tag is removed entirely")
+    func leadingWhitespaceBeforeStrippingTag() throws {
+        // Nanbeige4.3's chat template opens with "\n\n{%- macro ... -%}"; the
+        // first newline used to survive, so every prompt began with "\n".
+        // Python's Jinja strips all of it.
+        let context: Context = [:]
+        #expect(try Template("\n\n{%- if true %}X{% endif %}").render(context) == "X")
+        #expect(try Template("\n\n{{- 'X' }}").render(context) == "X")
+        #expect(try Template(" \t\n{{- 'X' }}").render(context) == "X")
+        #expect(try Template("\n{%- macro m() -%}Y{%- endmacro -%}\n\n{{- m() }}").render(context) == "Y")
+        #expect(try Template("A\n\n{{- 'X' }}").render(context) == "AX")
+        #expect(try Template("\n\n{{ 'X' }}").render(context) == "\n\nX")
+        #expect(try Template("{\n{%- if true %}X{% endif %}").render(context) == "{ X")
+        #expect(
+            try Template("\n\n{%- set a = 1 %}\nX", with: .init(lstripBlocks: true, trimBlocks: true))
+                .render(context) == "X")
+    }
+
     @Test("Macro with pipe filter in dict access - Issue #42")
     func macroWithPipeFilterInDictAccess() throws {
         // The following template from FunctionGemma was failing with:

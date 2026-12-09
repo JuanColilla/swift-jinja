@@ -126,19 +126,23 @@ public enum Lexer: Sendable {
         // When preceded by '{', we keep a single space to prevent token merging.
         // When preceded by other characters, we strip the whitespace entirely.
 
+        // Whitespace at the very start of the template goes first: the general
+        // rule below would otherwise capture its first character as the
+        // "preceding" one and keep it ("\n\n{%-" rendered a leading "\n").
+        result = result.replacing(#/^\s*\{%-/#, with: "{%")
+        result = result.replacing(#/^\s*\{\{-/#, with: "{{")
+
         // Handle {%- : if preceded by '{', keep one space; otherwise strip whitespace
         result = result.replacing(#/\{\s+\{%-/#, with: "{ {%")
         result = result.replacing(#/([^\{])\s*\{%-/#) { match in
             "\(match.1){%"
         }
-        result = result.replacing(#/^\s*\{%-/#, with: "{%")
 
         // Handle {{- : if preceded by '{', keep one space; otherwise strip whitespace
         result = result.replacing(#/\{\s+\{\{-/#, with: "{ {{")
         result = result.replacing(#/([^\{])\s*\{\{-/#) { match in
             "\(match.1){{"
         }
-        result = result.replacing(#/^\s*\{\{-/#, with: "{{")
 
         return result
     }
